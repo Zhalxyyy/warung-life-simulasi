@@ -36,18 +36,13 @@ class FloatingWindowService : Service() {
         const val EXTRA_STATUS = "extra_status"
         const val EXTRA_ORDER = "extra_order"
 
-        // Kompatibilitas penuh dengan MainActivity & ScreenCaptureService
         var isAutoEnabled: Boolean
             get() = AutomationState.isAutoEnabled
-            set(value) {
-                AutomationState.isAutoEnabled = value
-            }
+            set(value) { AutomationState.isAutoEnabled = value }
 
         var isRunning: Boolean
             get() = AutomationState.isRunning
-            set(value) {
-                AutomationState.isRunning = value
-            }
+            set(value) { AutomationState.isRunning = value }
     }
 
     private lateinit var windowManager: WindowManager
@@ -64,6 +59,7 @@ class FloatingWindowService : Service() {
     private lateinit var toggleGiveBtn: Button
     private lateinit var toggleBuyBtn: Button
     private lateinit var toggleStockBtn: Button
+    private lateinit var calibrationText: TextView
     private lateinit var extraInfoText: TextView
 
     private var isPanelOpen = false
@@ -77,7 +73,6 @@ class FloatingWindowService : Service() {
                     AutomationState.updateStatusFromEngine(msg)
                     refreshUi()
                 }
-
                 ACTION_UPDATE_ORDER -> {
                     val order = intent.getStringExtra(EXTRA_ORDER) ?: return
                     AutomationState.orderText = order
@@ -91,6 +86,7 @@ class FloatingWindowService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        AutomationState.loadCalibration(this)
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         createFloatingAssistantBall()
         registerStateReceiver()
@@ -125,15 +121,14 @@ class FloatingWindowService : Service() {
             gravity = Gravity.CENTER_HORIZONTAL
         }
 
-        // ===== BOLA ASISTEN (BUBBLE) =====
         bubbleContainer = FrameLayout(this).apply {
-            val size = dp(58)
+            val size = dp(56)
             layoutParams = LinearLayout.LayoutParams(size, size)
         }
 
         bubbleCircle = TextView(this).apply {
             text = "🤖"
-            textSize = 20f
+            textSize = 19f
             gravity = Gravity.CENTER
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -143,7 +138,7 @@ class FloatingWindowService : Service() {
         bubbleContainer.addView(bubbleCircle)
 
         statusDot = View(this).apply {
-            val dotSize = dp(15)
+            val dotSize = dp(14)
             val lp = FrameLayout.LayoutParams(dotSize, dotSize).apply {
                 gravity = Gravity.TOP or Gravity.END
             }
@@ -153,22 +148,20 @@ class FloatingWindowService : Service() {
 
         rootView.addView(bubbleContainer)
 
-        // ===== PANEL GLASSMORPHISM =====
         panelContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(18).toFloat()
+                cornerRadius = dp(16).toFloat()
                 setColor(Color.parseColor("#D90D1117"))
                 setStroke(dp(1), Color.parseColor("#55FFD54F"))
             }
-            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setPadding(dp(12), dp(8), dp(12), dp(8))
             visibility = View.GONE
             alpha = 0f
-            val lp = LinearLayout.LayoutParams(dp(226), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(232), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 topMargin = dp(8)
             }
-            layoutParams = lp
         }
 
         val header = TextView(this).apply {
@@ -177,32 +170,31 @@ class FloatingWindowService : Service() {
             setTypeface(typeface, Typeface.BOLD)
             setTextColor(Color.parseColor("#FFD54F"))
             gravity = Gravity.CENTER
-            setPadding(0, 0, 0, dp(6))
+            setPadding(0, 0, 0, dp(4))
         }
         panelContainer.addView(header)
 
         statusText = TextView(this).apply {
-            textSize = 11f
+            textSize = 10.5f
             setTextColor(Color.parseColor("#80CBC4"))
-            setPadding(0, 0, 0, dp(3))
+            setPadding(0, 0, 0, dp(2))
         }
         panelContainer.addView(statusText)
 
         orderText = TextView(this).apply {
-            textSize = 11f
+            textSize = 10.5f
             setTextColor(Color.WHITE)
-            setPadding(0, 0, 0, dp(3))
+            setPadding(0, 0, 0, dp(2))
         }
         panelContainer.addView(orderText)
 
         featureSummaryText = TextView(this).apply {
-            textSize = 10f
+            textSize = 9.5f
             setTextColor(Color.parseColor("#B0BEC5"))
-            setPadding(0, 0, 0, dp(6))
+            setPadding(0, 0, 0, dp(4))
         }
         panelContainer.addView(featureSummaryText)
 
-        // Tombol START & STOP
         val mainBtnRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
         }
@@ -217,7 +209,7 @@ class FloatingWindowService : Service() {
                 setColor(Color.parseColor("#1B5E20"))
                 setStroke(dp(1), Color.parseColor("#69F0AE"))
             }
-            layoutParams = LinearLayout.LayoutParams(0, dp(38), 1f).apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(34), 1f).apply {
                 marginEnd = dp(4)
             }
             setOnClickListener {
@@ -237,7 +229,7 @@ class FloatingWindowService : Service() {
                 setColor(Color.parseColor("#B71C1C"))
                 setStroke(dp(1), Color.parseColor("#FF5252"))
             }
-            layoutParams = LinearLayout.LayoutParams(0, dp(38), 1f).apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(34), 1f).apply {
                 marginStart = dp(4)
             }
             setOnClickListener {
@@ -251,7 +243,6 @@ class FloatingWindowService : Service() {
         mainBtnRow.addView(stopBtn)
         panelContainer.addView(mainBtnRow)
 
-        // Menu Fitur Modular (Toggle)
         toggleAnalysisBtn = createFeatureButton("Analisis Pesanan: ON") {
             AutomationState.orderAnalysisEnabled = !AutomationState.orderAnalysisEnabled
             refreshUi()
@@ -276,7 +267,61 @@ class FloatingWindowService : Service() {
         }
         panelContainer.addView(toggleStockBtn)
 
-        // Tombol Status Aktivitas & Pengaturan
+        // ===== KALIBRASI TAP =====
+        calibrationText = TextView(this).apply {
+            textSize = 9.5f
+            setTextColor(Color.parseColor("#FFE082"))
+            setPadding(dp(2), dp(4), dp(2), dp(2))
+        }
+        panelContainer.addView(calibrationText)
+
+        val calRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+
+        fun addCalButton(label: String, onClick: () -> Unit) {
+            val b = Button(this).apply {
+                text = label
+                textSize = 9f
+                isAllCaps = false
+                setPadding(0, 0, 0, 0)
+                layoutParams = LinearLayout.LayoutParams(0, dp(28), 1f).apply {
+                    marginEnd = dp(2)
+                }
+                setOnClickListener { onClick() }
+            }
+            calRow.addView(b)
+        }
+
+        addCalButton("X-") {
+            AutomationState.tapOffsetXDp -= 1.5f
+            AutomationState.saveCalibration(this)
+            refreshUi()
+        }
+        addCalButton("X+") {
+            AutomationState.tapOffsetXDp += 1.5f
+            AutomationState.saveCalibration(this)
+            refreshUi()
+        }
+        addCalButton("Y-") {
+            AutomationState.tapOffsetYDp -= 1.5f
+            AutomationState.saveCalibration(this)
+            refreshUi()
+        }
+        addCalButton("Y+") {
+            AutomationState.tapOffsetYDp += 1.5f
+            AutomationState.saveCalibration(this)
+            refreshUi()
+        }
+        addCalButton("RST") {
+            AutomationState.tapOffsetXDp = 0f
+            AutomationState.tapOffsetYDp = 0f
+            AutomationState.saveCalibration(this)
+            refreshUi()
+        }
+
+        panelContainer.addView(calRow)
+
         val infoRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
@@ -289,7 +334,7 @@ class FloatingWindowService : Service() {
             text = "Status Aktivitas"
             textSize = 9f
             isAllCaps = false
-            layoutParams = LinearLayout.LayoutParams(0, dp(34), 1f).apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(30), 1f).apply {
                 marginEnd = dp(2)
             }
             setOnClickListener {
@@ -302,7 +347,7 @@ class FloatingWindowService : Service() {
             text = "Pengaturan"
             textSize = 9f
             isAllCaps = false
-            layoutParams = LinearLayout.LayoutParams(0, dp(34), 1f).apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(30), 1f).apply {
                 marginStart = dp(2)
             }
             setOnClickListener {
@@ -316,9 +361,9 @@ class FloatingWindowService : Service() {
         panelContainer.addView(infoRow)
 
         extraInfoText = TextView(this).apply {
-            textSize = 10f
+            textSize = 9.5f
             setTextColor(Color.parseColor("#CFD8DC"))
-            setPadding(dp(2), dp(6), dp(2), 0)
+            setPadding(dp(2), dp(4), dp(2), 0)
             visibility = View.GONE
         }
         panelContainer.addView(extraInfoText)
@@ -341,7 +386,7 @@ class FloatingWindowService : Service() {
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             x = if (AutomationState.bubbleX >= 0) AutomationState.bubbleX else dp(16)
-            y = if (AutomationState.bubbleY >= 0) AutomationState.bubbleY else dp(160)
+            y = if (AutomationState.bubbleY >= 0) AutomationState.bubbleY else dp(150)
         }
 
         val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
@@ -365,7 +410,6 @@ class FloatingWindowService : Service() {
                         isDragging = false
                         return true
                     }
-
                     MotionEvent.ACTION_MOVE -> {
                         val dx = event.rawX - initialTouchX
                         val dy = event.rawY - initialTouchY
@@ -381,7 +425,6 @@ class FloatingWindowService : Service() {
                         }
                         return true
                     }
-
                     MotionEvent.ACTION_UP -> {
                         val duration = SystemClock.uptimeMillis() - downTime
                         if (!isDragging && duration < 320L) {
@@ -400,15 +443,15 @@ class FloatingWindowService : Service() {
     private fun createFeatureButton(label: String, onClick: () -> Unit): Button {
         return Button(this).apply {
             text = label
-            textSize = 9.5f
+            textSize = 9f
             isAllCaps = false
             gravity = Gravity.START or Gravity.CENTER_VERTICAL
             setPadding(dp(10), 0, dp(10), 0)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(32)
+                dp(29)
             ).apply {
-                topMargin = dp(4)
+                topMargin = dp(3)
             }
             setOnClickListener { onClick() }
         }
@@ -423,22 +466,14 @@ class FloatingWindowService : Service() {
             panelContainer.scaleY = 0.88f
             panelContainer.translationY = -dp(10).toFloat()
             panelContainer.animate()
-                .alpha(1f)
-                .scaleX(1f)
-                .scaleY(1f)
-                .translationY(0f)
-                .setDuration(200L)
-                .start()
+                .alpha(1f).scaleX(1f).scaleY(1f).translationY(0f)
+                .setDuration(200L).start()
         } else {
             panelContainer.animate()
-                .alpha(0f)
-                .scaleX(0.88f)
-                .scaleY(0.88f)
+                .alpha(0f).scaleX(0.88f).scaleY(0.88f)
                 .translationY(-dp(10).toFloat())
                 .setDuration(160L)
-                .withEndAction {
-                    panelContainer.visibility = View.GONE
-                }
+                .withEndAction { panelContainer.visibility = View.GONE }
                 .start()
         }
     }
@@ -446,7 +481,6 @@ class FloatingWindowService : Service() {
     private fun refreshUi() {
         val color = AutomationState.indicatorColor()
 
-        // Perbarui bentuk bola & titik indikator
         bubbleCircle.background = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
             setColor(Color.parseColor("#E60D1117"))
@@ -459,15 +493,13 @@ class FloatingWindowService : Service() {
             setStroke(dp(1), Color.parseColor("#0D1117"))
         }
 
-        // Teks status
         statusText.text = "Status: ${AutomationState.statusMessage}"
         orderText.text = "Pesanan: ${AutomationState.orderText}"
 
         val restockCount = AutomationState.sharedStockManager.itemsNeedingRestock().size
         featureSummaryText.text =
-            "Indikator: ${AutomationState.indicatorStatus.name} | Restock: $restockCount item"
+            "Indikator: ${AutomationState.indicatorStatus.name} | Restock: $restockCount"
 
-        // Label tombol fitur
         toggleAnalysisBtn.text =
             "Analisis Pesanan: ${if (AutomationState.orderAnalysisEnabled) "ON" else "OFF"}"
         toggleGiveBtn.text =
@@ -477,19 +509,24 @@ class FloatingWindowService : Service() {
         toggleStockBtn.text =
             "Pengelolaan Stok: ${if (AutomationState.stockManagementEnabled) "ON" else "OFF"}"
 
+        calibrationText.text =
+            "Kalibrasi Tap: X=${"%.1f".format(AutomationState.tapOffsetXDp)}dp  Y=${"%.1f".format(AutomationState.tapOffsetYDp)}dp"
+
         if (showExtraInfo) {
             val restockList = AutomationState.sharedStockManager.itemsNeedingRestock()
             val stockSummary = if (restockList.isEmpty()) {
                 "Semua stok aman."
             } else {
-                restockList.joinToString("\n") {
+                val top = restockList.take(5).joinToString("\n") {
                     "• ${it.name}: ${it.current}/${it.minimum} (+${it.amountToAdd})"
                 }
+                val more = if (restockList.size > 5) "\n... +${restockList.size - 5} item lain" else ""
+                top + more
             }
             extraInfoText.visibility = View.VISIBLE
             extraInfoText.text =
                 "Aktivitas: ${if (AutomationState.isRunning) "BERJALAN" else "BERHENTI"}\n" +
-                    "Pengaturan: Ketuk bola untuk buka/tutup panel. Geser bola untuk pindah posisi.\n" +
+                    "Pengaturan: X/Y di atas untuk geser titik tap. RST = reset.\n" +
                     "Ringkasan Stok:\n$stockSummary"
         } else {
             extraInfoText.visibility = View.GONE
@@ -498,15 +535,9 @@ class FloatingWindowService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
-        try {
-            unregisterReceiver(stateReceiver)
-        } catch (_: Exception) {
-        }
+        try { unregisterReceiver(stateReceiver) } catch (_: Exception) {}
         if (::rootView.isInitialized) {
-            try {
-                windowManager.removeView(rootView)
-            } catch (_: Exception) {
-            }
+            try { windowManager.removeView(rootView) } catch (_: Exception) {}
         }
     }
 }

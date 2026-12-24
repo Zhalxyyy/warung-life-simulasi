@@ -1,5 +1,6 @@
 package id.warungassistant
 
+import android.app.Activity
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -56,7 +57,6 @@ class ScreenCaptureService : Service() {
 
     private val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
 
-    // Stok dasar untuk analisis (menggunakan StockManager yang sudah ada)
     private val stockManager = StockManager(
         initialItems = listOf(
             StockItem("Kopi sachet", 5, 3, 10),
@@ -68,7 +68,6 @@ class ScreenCaptureService : Service() {
         )
     )
 
-    // Daftar nama barang game untuk pencocokan OCR
     private val gameItems = listOf(
         "Kopi sachet", "Molto", "Mie goreng", "Mie rebus", "Telur", "Beras",
         "Wipol", "Makanan kucing", "Sunlight", "Rinso", "Sayuran", "Obat",
@@ -87,7 +86,8 @@ class ScreenCaptureService : Service() {
         createNotificationChannel()
         startForegroundCompat()
 
-        val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, -1) ?: -1
+        val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
+            ?: Activity.RESULT_CANCELED
         val resultData: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             intent?.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
         } else {
@@ -95,7 +95,8 @@ class ScreenCaptureService : Service() {
             intent?.getParcelableExtra(EXTRA_RESULT_DATA)
         }
 
-        if (resultCode == -1 || resultData == null) {
+        // FIX: RESULT_OK adalah -1, jadi cek != RESULT_OK (bukan == -1)
+        if (resultCode != Activity.RESULT_OK || resultData == null) {
             broadcastStatus("MediaProjection gagal dimulai ❌")
             stopSelf()
             return START_NOT_STICKY
@@ -255,7 +256,6 @@ class ScreenCaptureService : Service() {
         val lines = visionText.textBlocks.flatMap { it.lines }
         if (lines.isEmpty()) return
 
-        // Cari blok PESANAN
         val fullText = lines.joinToString("\n") { it.text }
         if (!fullText.contains("PESANAN", ignoreCase = true)) {
             return
@@ -287,13 +287,11 @@ class ScreenCaptureService : Service() {
         }
         sendBroadcast(intent)
 
-        // Hindari eksekusi tap berulang untuk pesanan yang sama terlalu cepat
         val now = System.currentTimeMillis()
         if (signature == lastOrderSignature && now - lastTapTime < 2500L) {
             return
         }
 
-        // Analisis dan cari koordinat barang di layar
         for (order in orderLines) {
             val matchedItem = gameItems.firstOrNull { item ->
                 order.contains(item, ignoreCase = true)
@@ -307,7 +305,6 @@ class ScreenCaptureService : Service() {
                 continue
             }
 
-            // Cari bounding box teks barang di panel rak
             val targetLine = lines.firstOrNull { line ->
                 line.text.trim().equals(matchedItem, ignoreCase = true) ||
                     line.text.trim().startsWith(matchedItem, ignoreCase = true)
@@ -316,7 +313,6 @@ class ScreenCaptureService : Service() {
             if (targetLine != null) {
                 val box = targetLine.boundingBox
                 if (box != null) {
-                    // Titik tap di atas teks (mengenai ikon barang), dengan skala layar asli
                     val scaleX = screenWidth.toFloat() / imgW.toFloat()
                     val scaleY = screenHeight.toFloat() / imgH.toFloat()
 

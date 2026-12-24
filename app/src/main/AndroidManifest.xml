@@ -5,21 +5,17 @@
     <!-- Izin untuk menampilkan floating window di atas aplikasi lain -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
-    <!-- Izin untuk menjalankan Foreground Service (wajib di Android 9+) -->
+    <!-- Izin untuk menjalankan Foreground Service -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
 
-    <!-- Izin untuk menangkap layar (MediaProjection) -->
-    <uses-permission android:name="android.permission.MEDIA_CONTENT_CONTROL" />
-
-    <!-- Izin untuk mengakses internet (jika diperlukan untuk ML Kit atau update) -->
+    <!-- Izin internet (jika diperlukan) -->
     <uses-permission android:name="android.permission.INTERNET" />
 
     <application
         android:allowBackup="true"
-        android:icon="@mipmap/ic_launcher"
+        android:icon="@android:drawable/sym_def_app_icon"
         android:label="Warung Life Auto Assistant"
-        android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.AppCompat.Light.NoActionBar"
         tools:targetApi="35">

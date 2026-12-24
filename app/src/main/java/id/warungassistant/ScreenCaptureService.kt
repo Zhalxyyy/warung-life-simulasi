@@ -45,6 +45,13 @@ class ScreenCaptureService : Service() {
             private set
     }
 
+    private data class OrderEntry(
+        val itemName: String,
+        val current: Int,
+        val needed: Int,
+        val raw: String
+    )
+
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     private var mediaProjection: MediaProjection? = null
@@ -76,9 +83,11 @@ class ScreenCaptureService : Service() {
         "Granita Cappucino", "Minuman energi"
     )
 
+    private val orderRegex = Regex("""^(.+?)\s+(\d+)\s*/\s*(\d+)$""")
+
     private var isProcessingFrame = false
-    private var lastOrderSignature = ""
     private var lastTapTime = 0L
+    private var lastTappedItem = ""
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -95,7 +104,6 @@ class ScreenCaptureService : Service() {
             intent?.getParcelableExtra(EXTRA_RESULT_DATA)
         }
 
-        // FIX: RESULT_OK adalah -1, jadi cek != RESULT_OK (bukan == -1)
         if (resultCode != Activity.RESULT_OK || resultData == null) {
             broadcastStatus("MediaProjection gagal dimulai ❌")
             stopSelf()
@@ -199,10 +207,13 @@ class ScreenCaptureService : Service() {
     private fun startScanLoop() {
         serviceScope.launch {
             while (isRunning) {
-                if (FloatingWindowService.isAutoEnabled && !isProcessingFrame) {
+                val active = FloatingWindowService.isAutoEnabled && FloatingWindowService.isRunning
+                if (active && !isProcessingFrame) {
                     captureAndOcr()
+                } else {
+                    delay(300L)
                 }
-                delay(900L)
+                delay(1200L)
             }
         }
     }
@@ -214,7 +225,7 @@ class ScreenCaptureService : Service() {
         isProcessingFrame = true
         var bitmap: Bitmap? = null
         try {
-            bitmap = imageToBitmap(image)
+            bitmap = imageToScaledBitmap(image)
         } catch (_: Exception) {
             bitmap = null
         } finally {
@@ -239,7 +250,7 @@ class ScreenCaptureService : Service() {
             }
     }
 
-    private fun imageToBitmap(image: Image): Bitmap {
+    private fun imageToScaledBitmap(image: Image): Bitmap {
         val plane = image.planes[0]
         val buffer = plane.buffer
         val pixelStride = plane.pixelStride
@@ -247,92 +258,137 @@ class ScreenCaptureService : Service() {
         val rowPadding = rowStride - pixelStride * image.width
 
         val bmpWidth = image.width + rowPadding / pixelStride
-        val bmp = Bitmap.createBitmap(bmpWidth, image.height, Bitmap.Config.ARGB_8888)
-        bmp.copyPixelsFromBuffer(buffer)
-        return Bitmap.createBitmap(bmp, 0, 0, image.width, image.height)
+        val raw = Bitmap.createBitmap(bmpWidth, image.height, Bitmap.Config.ARGB_8888)
+        raw.copyPixelsFromBuffer(buffer)
+
+        val cropped = Bitmap.createBitmap(raw, 0, 0, image.width, image.height)
+        raw.recycle()
+
+        val maxWidth = 720
+        if (cropped.width <= maxWidth) return cropped
+
+        val ratio = cropped.height.toFloat() / cropped.width.toFloat()
+        val scaled = Bitmap.createScaledBitmap(cropped, maxWidth, (maxWidth * ratio).toInt(), true)
+        cropped.recycle()
+        return scaled
     }
 
     private fun analyzeText(visionText: Text, imgW: Int, imgH: Int) {
         val lines = visionText.textBlocks.flatMap { it.lines }
         if (lines.isEmpty()) return
 
-        val fullText = lines.joinToString("\n") { it.text }
-        if (!fullText.contains("PESANAN", ignoreCase = true)) {
+        val parsedOrders = parseOrders(lines)
+        if (parsedOrders.isEmpty()) {
             return
         }
 
-        val orderLines = mutableListOf<String>()
-        var foundHeader = false
-        for (line in lines) {
-            val t = line.text.trim()
-            if (t.contains("PESANAN", ignoreCase = true)) {
-                foundHeader = true
-                continue
-            }
-            if (foundHeader) {
-                if (t.contains("0/", ignoreCase = true) || t.contains("1/", ignoreCase = true)) {
-                    orderLines.add(t)
-                }
-            }
-        }
-
-        if (orderLines.isEmpty()) return
-
-        val signature = orderLines.joinToString("|")
-        val summary = orderLines.joinToString(", ")
-
-        val intent = Intent(FloatingWindowService.ACTION_UPDATE_ORDER).apply {
+        val summary = parsedOrders.joinToString(", ") { it.raw }
+        val orderIntent = Intent(FloatingWindowService.ACTION_UPDATE_ORDER).apply {
             setPackage(packageName)
             putExtra(FloatingWindowService.EXTRA_ORDER, summary)
         }
-        sendBroadcast(intent)
+        sendBroadcast(orderIntent)
 
         val now = System.currentTimeMillis()
-        if (signature == lastOrderSignature && now - lastTapTime < 2500L) {
+        if (now - lastTapTime < 2200L) {
             return
         }
 
-        for (order in orderLines) {
+        val entry = parsedOrders.firstOrNull() ?: return
+        val matchedItem = entry.itemName
+
+        val stockItem = stockManager.getAll().firstOrNull {
+            it.name.equals(matchedItem, ignoreCase = true)
+        }
+        if (stockItem != null && stockItem.current <= 0) {
+            broadcastStatus("Stok $matchedItem habis, tidak ditap ❌")
+            return
+        }
+
+        val targetLine = findShelfItemLine(lines, matchedItem, imgW, imgH)
+        if (targetLine == null) {
+            broadcastStatus("Barang $matchedItem belum terlihat di rak 👀")
+            return
+        }
+
+        val box = targetLine.boundingBox
+        if (box == null) {
+            broadcastStatus("Koordinat $matchedItem tidak terbaca ⚠️")
+            return
+        }
+
+        val scaleX = screenWidth.toFloat() / imgW.toFloat()
+        val scaleY = screenHeight.toFloat() / imgH.toFloat()
+
+        val centerX = (box.left + box.right) / 2f
+        // Ikon barang ada di atas label teks rak
+        val iconY = (box.top - (box.height() * 2.2f)).coerceAtLeast(1f)
+
+        val tapX = centerX * scaleX
+        val tapY = iconY * scaleY
+
+        if (!GameAccessibilityService.isServiceReady()) {
+            broadcastStatus("Accessibility belum aktif, tap dilewati ⚠️")
+            return
+        }
+
+        lastTapTime = now
+        lastTappedItem = matchedItem
+        broadcastStatus("Tap $matchedItem (${tapX.toInt()}, ${tapY.toInt()})")
+        GameAccessibilityService.performSafeTap(tapX, tapY) { ok ->
+            if (ok) {
+                stockManager.updateStock(matchedItem, (stockItem?.current ?: 1) - 1)
+                broadcastStatus("Tap $matchedItem terkirim ✅")
+            } else {
+                broadcastStatus("Tap $matchedItem gagal ❌")
+            }
+        }
+    }
+
+    private fun parseOrders(lines: List<Text.Line>): List<OrderEntry> {
+        val result = mutableListOf<OrderEntry>()
+        for (line in lines) {
+            val text = line.text.trim()
+            if (text.contains("WARUNG ASSISTANT", ignoreCase = true)) continue
+            if (text.startsWith("Status:", ignoreCase = true)) continue
+            if (text.startsWith("Pesanan:", ignoreCase = true)) continue
+            if (text.equals("PESANAN", ignoreCase = true)) continue
+
+            val match = orderRegex.matchEntire(text) ?: continue
+            val rawName = match.groupValues[1].trim()
+            val current = match.groupValues[2].toIntOrNull() ?: continue
+            val needed = match.groupValues[3].toIntOrNull() ?: continue
+
             val matchedItem = gameItems.firstOrNull { item ->
-                order.contains(item, ignoreCase = true)
+                rawName.contains(item, ignoreCase = true) || item.contains(rawName, ignoreCase = true)
             } ?: continue
 
-            val stockItem = stockManager.getAll().firstOrNull {
-                it.name.equals(matchedItem, ignoreCase = true)
+            if (current < needed) {
+                result.add(OrderEntry(matchedItem, current, needed, text))
             }
-            if (stockItem != null && stockItem.current <= 0) {
-                broadcastStatus("Stok ${stockItem.name} habis, tidak ditap ❌")
-                continue
-            }
+        }
+        return result
+    }
 
-            val targetLine = lines.firstOrNull { line ->
-                line.text.trim().equals(matchedItem, ignoreCase = true) ||
-                    line.text.trim().startsWith(matchedItem, ignoreCase = true)
-            }
+    private fun findShelfItemLine(
+        lines: List<Text.Line>,
+        itemName: String,
+        imgW: Int,
+        imgH: Int
+    ): Text.Line? {
+        return lines.firstOrNull { line ->
+            val text = line.text.trim()
+            val box = line.boundingBox ?: return@firstOrNull false
+            val cx = (box.left + box.right) / 2f
+            val cy = (box.top + box.bottom) / 2f
 
-            if (targetLine != null) {
-                val box = targetLine.boundingBox
-                if (box != null) {
-                    val scaleX = screenWidth.toFloat() / imgW.toFloat()
-                    val scaleY = screenHeight.toFloat() / imgH.toFloat()
+            // Abaikan area kotak PESANAN di tengah atas dan floating window
+            val inOrderBox = cx > imgW * 0.35f && cx < imgW * 0.68f && cy < imgH * 0.42f
+            if (inOrderBox) return@firstOrNull false
+            if (text.contains("/")) return@firstOrNull false
 
-                    val tapX = ((box.left + box.right) / 2f) * scaleX
-                    val tapY = (box.top - 45f).coerceAtLeast(box.top.toFloat()) * scaleY
-
-                    if (GameAccessibilityService.isServiceReady()) {
-                        lastOrderSignature = signature
-                        lastTapTime = now
-                        GameAccessibilityService.performSafeTap(tapX, tapY) { ok ->
-                            if (ok) {
-                                stockManager.updateStock(matchedItem, (stockItem?.current ?: 1) - 1)
-                            }
-                        }
-                        return
-                    } else {
-                        broadcastStatus("Accessibility belum aktif, tap dilewati ⚠️")
-                    }
-                }
-            }
+            text.equals(itemName, ignoreCase = true) ||
+                (text.startsWith(itemName, ignoreCase = true) && text.length <= itemName.length + 3)
         }
     }
 

@@ -167,14 +167,14 @@ class FloatingWindowService : Service() {
         }
 
         val startBtn = Button(this).apply {
-            text = "Start"
-            textSize = 11f
-            isAllCaps = false
-            setOnClickListener {
-                isRunning = true
-                sendBroadcast(Intent(ACTION_START_AUTO).setPackage(packageName))
-                statusText.text = "Status: Memindai..."
-            }
+    text = "Start"
+    textSize = 11f
+    isAllCaps = false
+    setOnClickListener {
+        isRunning = true
+        sendBroadcast(Intent(ACTION_START_AUTO).setPackage(packageName))
+        statusText.text = "Status: Memindai..."
+    }
         }
 
         val stopBtn = Button(this).apply {

@@ -19,7 +19,6 @@ import android.view.WindowManager
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
-import androidx.core.content.ContextCompat
 
 class FloatingWindowService : Service() {
 
@@ -102,7 +101,6 @@ class FloatingWindowService : Service() {
             setPadding(20, 16, 20, 16)
         }
 
-        // Header (bisa digeser & di-tap untuk collapse/expand)
         val header = TextView(this).apply {
             text = "🛒 WARUNG ASSISTANT"
             textSize = 12f
@@ -116,7 +114,6 @@ class FloatingWindowService : Service() {
         }
         rootView.addView(header)
 
-        // Tampilan mini saat diperkecil
         collapsedView = TextView(this).apply {
             text = "ASSIST"
             textSize = 11f
@@ -127,7 +124,6 @@ class FloatingWindowService : Service() {
         }
         rootView.addView(collapsedView)
 
-        // Panel utama saat diperbesar
         expandedPanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
@@ -167,18 +163,19 @@ class FloatingWindowService : Service() {
         }
 
         val startBtn = Button(this).apply {
-    text = "Start"
-    textSize = 11f
-    isAllCaps = false
-    setOnClickListener {
-    if (!ScreenCaptureService.isRunning) {
-        statusText.text = "Status: Screen Capture BELUM aktif! Tekan 5 di Dashboard dulu"
-    } else {
-        isRunning = true
-        sendBroadcast(Intent(ACTION_START_AUTO).setPackage(packageName))
-        statusText.text = "Status: Memindai..."
-    }
-    }
+            text = "Start"
+            textSize = 11f
+            isAllCaps = false
+            setOnClickListener {
+                if (!ScreenCaptureService.isRunning) {
+                    statusText.text = "Status: Screen Capture BELUM aktif! Tekan 5 di Dashboard dulu"
+                } else {
+                    isRunning = true
+                    sendBroadcast(Intent(ACTION_START_AUTO).setPackage(packageName))
+                    statusText.text = "Status: Memindai..."
+                }
+            }
+        }
 
         val stopBtn = Button(this).apply {
             text = "Stop"
@@ -226,7 +223,6 @@ class FloatingWindowService : Service() {
             y = 200
         }
 
-        // Drag untuk menggeser jendela
         val touchListener = object : View.OnTouchListener {
             private var initialX = 0
             private var initialY = 0

@@ -7,18 +7,23 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import kotlin.math.abs
 
 class FloatingWindowService : Service() {
 
@@ -31,33 +36,52 @@ class FloatingWindowService : Service() {
         const val EXTRA_STATUS = "extra_status"
         const val EXTRA_ORDER = "extra_order"
 
-        @Volatile
-        var isAutoEnabled: Boolean = false
+        // Kompatibilitas penuh dengan MainActivity & ScreenCaptureService
+        var isAutoEnabled: Boolean
+            get() = AutomationState.isAutoEnabled
+            set(value) {
+                AutomationState.isAutoEnabled = value
+            }
 
-        @Volatile
-        var isRunning: Boolean = false
+        var isRunning: Boolean
+            get() = AutomationState.isRunning
+            set(value) {
+                AutomationState.isRunning = value
+            }
     }
 
     private lateinit var windowManager: WindowManager
     private lateinit var rootView: LinearLayout
-    private lateinit var collapsedView: TextView
-    private lateinit var expandedPanel: LinearLayout
+    private lateinit var bubbleContainer: FrameLayout
+    private lateinit var bubbleCircle: TextView
+    private lateinit var statusDot: View
+    private lateinit var panelContainer: LinearLayout
+
     private lateinit var statusText: TextView
     private lateinit var orderText: TextView
-    private lateinit var toggleBtn: Button
+    private lateinit var featureSummaryText: TextView
+    private lateinit var toggleAnalysisBtn: Button
+    private lateinit var toggleGiveBtn: Button
+    private lateinit var toggleBuyBtn: Button
+    private lateinit var toggleStockBtn: Button
+    private lateinit var extraInfoText: TextView
 
-    private var isCollapsed = false
+    private var isPanelOpen = false
+    private var showExtraInfo = false
 
     private val stateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 ACTION_UPDATE_STATUS -> {
                     val msg = intent.getStringExtra(EXTRA_STATUS) ?: return
-                    statusText.text = "Status: $msg"
+                    AutomationState.updateStatusFromEngine(msg)
+                    refreshUi()
                 }
+
                 ACTION_UPDATE_ORDER -> {
                     val order = intent.getStringExtra(EXTRA_ORDER) ?: return
-                    orderText.text = "Pesanan: $order"
+                    AutomationState.orderText = order
+                    refreshUi()
                 }
             }
         }
@@ -68,8 +92,9 @@ class FloatingWindowService : Service() {
     override fun onCreate() {
         super.onCreate()
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
-        createFloatingWindow()
+        createFloatingAssistantBall()
         registerStateReceiver()
+        refreshUi()
     }
 
     private fun registerStateReceiver() {
@@ -85,7 +110,11 @@ class FloatingWindowService : Service() {
         }
     }
 
-    private fun createFloatingWindow() {
+    private fun dp(value: Int): Int {
+        return (value * resources.displayMetrics.density).toInt()
+    }
+
+    private fun createFloatingAssistantBall() {
         if (!Settings.canDrawOverlays(this)) {
             stopSelf()
             return
@@ -93,116 +122,208 @@ class FloatingWindowService : Service() {
 
         rootView = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#E610161D"))
-                cornerRadius = 24f
-                setStroke(2, Color.parseColor("#FFD54F"))
+            gravity = Gravity.CENTER_HORIZONTAL
+        }
+
+        // ===== BOLA ASISTEN (BUBBLE) =====
+        bubbleContainer = FrameLayout(this).apply {
+            val size = dp(58)
+            layoutParams = LinearLayout.LayoutParams(size, size)
+        }
+
+        bubbleCircle = TextView(this).apply {
+            text = "🤖"
+            textSize = 20f
+            gravity = Gravity.CENTER
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        }
+        bubbleContainer.addView(bubbleCircle)
+
+        statusDot = View(this).apply {
+            val dotSize = dp(15)
+            val lp = FrameLayout.LayoutParams(dotSize, dotSize).apply {
+                gravity = Gravity.TOP or Gravity.END
             }
-            setPadding(20, 16, 20, 16)
+            layoutParams = lp
+        }
+        bubbleContainer.addView(statusDot)
+
+        rootView.addView(bubbleContainer)
+
+        // ===== PANEL GLASSMORPHISM =====
+        panelContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(18).toFloat()
+                setColor(Color.parseColor("#D90D1117"))
+                setStroke(dp(1), Color.parseColor("#55FFD54F"))
+            }
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            visibility = View.GONE
+            alpha = 0f
+            val lp = LinearLayout.LayoutParams(dp(226), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(8)
+            }
+            layoutParams = lp
         }
 
         val header = TextView(this).apply {
-            text = "🛒 WARUNG ASSISTANT"
+            text = "WARUNG ASSISTANT"
             textSize = 12f
+            setTypeface(typeface, Typeface.BOLD)
             setTextColor(Color.parseColor("#FFD54F"))
             gravity = Gravity.CENTER
-            setPadding(8, 4, 8, 8)
-            setOnClickListener {
-                isCollapsed = !isCollapsed
-                applyCollapseState()
-            }
+            setPadding(0, 0, 0, dp(6))
         }
-        rootView.addView(header)
-
-        collapsedView = TextView(this).apply {
-            text = "ASSIST"
-            textSize = 11f
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            setPadding(8, 4, 8, 4)
-            visibility = View.GONE
-        }
-        rootView.addView(collapsedView)
-
-        expandedPanel = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-        }
+        panelContainer.addView(header)
 
         statusText = TextView(this).apply {
-            text = "Status: Siap"
             textSize = 11f
             setTextColor(Color.parseColor("#80CBC4"))
-            setPadding(0, 0, 0, 4)
+            setPadding(0, 0, 0, dp(3))
         }
-        expandedPanel.addView(statusText)
+        panelContainer.addView(statusText)
 
         orderText = TextView(this).apply {
-            text = "Pesanan: -"
             textSize = 11f
             setTextColor(Color.WHITE)
-            setPadding(0, 0, 0, 8)
+            setPadding(0, 0, 0, dp(3))
         }
-        expandedPanel.addView(orderText)
+        panelContainer.addView(orderText)
 
-        toggleBtn = Button(this).apply {
-            text = if (isAutoEnabled) "AUTO: ON" else "AUTO: OFF"
-            textSize = 11f
-            isAllCaps = false
-            setOnClickListener {
-                isAutoEnabled = !isAutoEnabled
-                text = if (isAutoEnabled) "AUTO: ON" else "AUTO: OFF"
-                val action = if (isAutoEnabled) ACTION_TOGGLE_AUTO else ACTION_STOP_AUTO
-                sendBroadcast(Intent(action).setPackage(packageName))
-                statusText.text = "Status: Auto ${if (isAutoEnabled) "AKTIF" else "MATI"}"
-            }
+        featureSummaryText = TextView(this).apply {
+            textSize = 10f
+            setTextColor(Color.parseColor("#B0BEC5"))
+            setPadding(0, 0, 0, dp(6))
         }
-        expandedPanel.addView(toggleBtn)
+        panelContainer.addView(featureSummaryText)
 
-        val btnRow = LinearLayout(this).apply {
+        // Tombol START & STOP
+        val mainBtnRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
         }
 
         val startBtn = Button(this).apply {
-            text = "Start"
-            textSize = 11f
+            text = "▶ START"
+            textSize = 10f
             isAllCaps = false
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                cornerRadius = dp(10).toFloat()
+                setColor(Color.parseColor("#1B5E20"))
+                setStroke(dp(1), Color.parseColor("#69F0AE"))
+            }
+            layoutParams = LinearLayout.LayoutParams(0, dp(38), 1f).apply {
+                marginEnd = dp(4)
+            }
             setOnClickListener {
-                if (!ScreenCaptureService.isRunning) {
-                    statusText.text = "Status: Screen Capture BELUM aktif! Tekan 5 di Dashboard dulu"
-                } else {
-                    isRunning = true
-                    sendBroadcast(Intent(ACTION_START_AUTO).setPackage(packageName))
-                    statusText.text = "Status: Memindai..."
-                }
+                AutomationState.startAutomation()
+                sendBroadcast(Intent(ACTION_START_AUTO).setPackage(packageName))
+                refreshUi()
             }
         }
 
         val stopBtn = Button(this).apply {
-            text = "Stop"
-            textSize = 11f
+            text = "■ STOP"
+            textSize = 10f
             isAllCaps = false
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                cornerRadius = dp(10).toFloat()
+                setColor(Color.parseColor("#B71C1C"))
+                setStroke(dp(1), Color.parseColor("#FF5252"))
+            }
+            layoutParams = LinearLayout.LayoutParams(0, dp(38), 1f).apply {
+                marginStart = dp(4)
+            }
             setOnClickListener {
-                isRunning = false
+                AutomationState.stopAutomation()
                 sendBroadcast(Intent(ACTION_STOP_AUTO).setPackage(packageName))
-                statusText.text = "Status: Dihentikan"
+                refreshUi()
             }
         }
 
-        val closeBtn = Button(this).apply {
-            text = "X"
-            textSize = 11f
+        mainBtnRow.addView(startBtn)
+        mainBtnRow.addView(stopBtn)
+        panelContainer.addView(mainBtnRow)
+
+        // Menu Fitur Modular (Toggle)
+        toggleAnalysisBtn = createFeatureButton("Analisis Pesanan: ON") {
+            AutomationState.orderAnalysisEnabled = !AutomationState.orderAnalysisEnabled
+            refreshUi()
+        }
+        panelContainer.addView(toggleAnalysisBtn)
+
+        toggleGiveBtn = createFeatureButton("Auto Pemberian Barang: ON") {
+            AutomationState.autoGiveItemEnabled = !AutomationState.autoGiveItemEnabled
+            refreshUi()
+        }
+        panelContainer.addView(toggleGiveBtn)
+
+        toggleBuyBtn = createFeatureButton("Auto Pembelian Stok: OFF") {
+            AutomationState.autoBuyStockEnabled = !AutomationState.autoBuyStockEnabled
+            refreshUi()
+        }
+        panelContainer.addView(toggleBuyBtn)
+
+        toggleStockBtn = createFeatureButton("Pengelolaan Stok: ON") {
+            AutomationState.stockManagementEnabled = !AutomationState.stockManagementEnabled
+            refreshUi()
+        }
+        panelContainer.addView(toggleStockBtn)
+
+        // Tombol Status Aktivitas & Pengaturan
+        val infoRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(4) }
+        }
+
+        val activityBtn = Button(this).apply {
+            text = "Status Aktivitas"
+            textSize = 9f
             isAllCaps = false
+            layoutParams = LinearLayout.LayoutParams(0, dp(34), 1f).apply {
+                marginEnd = dp(2)
+            }
             setOnClickListener {
-                stopSelf()
+                showExtraInfo = !showExtraInfo
+                refreshUi()
             }
         }
 
-        btnRow.addView(startBtn)
-        btnRow.addView(stopBtn)
-        btnRow.addView(closeBtn)
-        expandedPanel.addView(btnRow)
+        val settingsBtn = Button(this).apply {
+            text = "Pengaturan"
+            textSize = 9f
+            isAllCaps = false
+            layoutParams = LinearLayout.LayoutParams(0, dp(34), 1f).apply {
+                marginStart = dp(2)
+            }
+            setOnClickListener {
+                showExtraInfo = !showExtraInfo
+                refreshUi()
+            }
+        }
 
-        rootView.addView(expandedPanel)
+        infoRow.addView(activityBtn)
+        infoRow.addView(settingsBtn)
+        panelContainer.addView(infoRow)
+
+        extraInfoText = TextView(this).apply {
+            textSize = 10f
+            setTextColor(Color.parseColor("#CFD8DC"))
+            setPadding(dp(2), dp(6), dp(2), 0)
+            visibility = View.GONE
+        }
+        panelContainer.addView(extraInfoText)
+
+        rootView.addView(panelContainer)
 
         val layoutType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -219,15 +340,19 @@ class FloatingWindowService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = 40
-            y = 200
+            x = if (AutomationState.bubbleX >= 0) AutomationState.bubbleX else dp(16)
+            y = if (AutomationState.bubbleY >= 0) AutomationState.bubbleY else dp(160)
         }
 
-        val touchListener = object : View.OnTouchListener {
+        val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
+
+        bubbleContainer.setOnTouchListener(object : View.OnTouchListener {
             private var initialX = 0
             private var initialY = 0
             private var initialTouchX = 0f
             private var initialTouchY = 0f
+            private var downTime = 0L
+            private var isDragging = false
 
             override fun onTouch(v: View?, event: MotionEvent?): Boolean {
                 when (event?.action) {
@@ -236,30 +361,138 @@ class FloatingWindowService : Service() {
                         initialY = params.y
                         initialTouchX = event.rawX
                         initialTouchY = event.rawY
+                        downTime = SystemClock.uptimeMillis()
+                        isDragging = false
                         return true
                     }
+
                     MotionEvent.ACTION_MOVE -> {
-                        params.x = initialX + (event.rawX - initialTouchX).toInt()
-                        params.y = initialY + (event.rawY - initialTouchY).toInt()
-                        windowManager.updateViewLayout(rootView, params)
+                        val dx = event.rawX - initialTouchX
+                        val dy = event.rawY - initialTouchY
+                        if (!isDragging && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
+                            isDragging = true
+                        }
+                        if (isDragging) {
+                            params.x = initialX + dx.toInt()
+                            params.y = initialY + dy.toInt()
+                            AutomationState.bubbleX = params.x
+                            AutomationState.bubbleY = params.y
+                            windowManager.updateViewLayout(rootView, params)
+                        }
+                        return true
+                    }
+
+                    MotionEvent.ACTION_UP -> {
+                        val duration = SystemClock.uptimeMillis() - downTime
+                        if (!isDragging && duration < 320L) {
+                            togglePanel()
+                        }
                         return true
                     }
                 }
                 return false
             }
-        }
-        header.setOnTouchListener(touchListener)
+        })
 
         windowManager.addView(rootView, params)
     }
 
-    private fun applyCollapseState() {
-        if (isCollapsed) {
-            expandedPanel.visibility = View.GONE
-            collapsedView.visibility = View.VISIBLE
+    private fun createFeatureButton(label: String, onClick: () -> Unit): Button {
+        return Button(this).apply {
+            text = label
+            textSize = 9.5f
+            isAllCaps = false
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            setPadding(dp(10), 0, dp(10), 0)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(32)
+            ).apply {
+                topMargin = dp(4)
+            }
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun togglePanel() {
+        isPanelOpen = !isPanelOpen
+        if (isPanelOpen) {
+            panelContainer.visibility = View.VISIBLE
+            panelContainer.alpha = 0f
+            panelContainer.scaleX = 0.88f
+            panelContainer.scaleY = 0.88f
+            panelContainer.translationY = -dp(10).toFloat()
+            panelContainer.animate()
+                .alpha(1f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .translationY(0f)
+                .setDuration(200L)
+                .start()
         } else {
-            expandedPanel.visibility = View.VISIBLE
-            collapsedView.visibility = View.GONE
+            panelContainer.animate()
+                .alpha(0f)
+                .scaleX(0.88f)
+                .scaleY(0.88f)
+                .translationY(-dp(10).toFloat())
+                .setDuration(160L)
+                .withEndAction {
+                    panelContainer.visibility = View.GONE
+                }
+                .start()
+        }
+    }
+
+    private fun refreshUi() {
+        val color = AutomationState.indicatorColor()
+
+        // Perbarui bentuk bola & titik indikator
+        bubbleCircle.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.parseColor("#E60D1117"))
+            setStroke(dp(2), color)
+        }
+
+        statusDot.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(color)
+            setStroke(dp(1), Color.parseColor("#0D1117"))
+        }
+
+        // Teks status
+        statusText.text = "Status: ${AutomationState.statusMessage}"
+        orderText.text = "Pesanan: ${AutomationState.orderText}"
+
+        val restockCount = AutomationState.sharedStockManager.itemsNeedingRestock().size
+        featureSummaryText.text =
+            "Indikator: ${AutomationState.indicatorStatus.name} | Restock: $restockCount item"
+
+        // Label tombol fitur
+        toggleAnalysisBtn.text =
+            "Analisis Pesanan: ${if (AutomationState.orderAnalysisEnabled) "ON" else "OFF"}"
+        toggleGiveBtn.text =
+            "Auto Pemberian Barang: ${if (AutomationState.autoGiveItemEnabled) "ON" else "OFF"}"
+        toggleBuyBtn.text =
+            "Auto Pembelian Stok: ${if (AutomationState.autoBuyStockEnabled) "ON" else "OFF"}"
+        toggleStockBtn.text =
+            "Pengelolaan Stok: ${if (AutomationState.stockManagementEnabled) "ON" else "OFF"}"
+
+        if (showExtraInfo) {
+            val restockList = AutomationState.sharedStockManager.itemsNeedingRestock()
+            val stockSummary = if (restockList.isEmpty()) {
+                "Semua stok aman."
+            } else {
+                restockList.joinToString("\n") {
+                    "• ${it.name}: ${it.current}/${it.minimum} (+${it.amountToAdd})"
+                }
+            }
+            extraInfoText.visibility = View.VISIBLE
+            extraInfoText.text =
+                "Aktivitas: ${if (AutomationState.isRunning) "BERJALAN" else "BERHENTI"}\n" +
+                    "Pengaturan: Ketuk bola untuk buka/tutup panel. Geser bola untuk pindah posisi.\n" +
+                    "Ringkasan Stok:\n$stockSummary"
+        } else {
+            extraInfoText.visibility = View.GONE
         }
     }
 

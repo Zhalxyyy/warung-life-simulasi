@@ -1,7 +1,10 @@
 package id.warungassistant
 
+import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.graphics.Color
+import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
@@ -11,7 +14,9 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 
 class MainActivity : AppCompatActivity() {
 
@@ -19,6 +24,26 @@ class MainActivity : AppCompatActivity() {
     private lateinit var statusText: TextView
     private lateinit var stockText: TextView
     private lateinit var logText: TextView
+
+    private val mediaProjectionManager: MediaProjectionManager by lazy {
+        getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+    }
+
+    private val projectionLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK && result.data != null) {
+            val serviceIntent = Intent(this, ScreenCaptureService::class.java).apply {
+                putExtra(ScreenCaptureService.EXTRA_RESULT_CODE, result.resultCode)
+                putExtra(ScreenCaptureService.EXTRA_RESULT_DATA, result.data)
+            }
+            ContextCompat.startForegroundService(this, serviceIntent)
+            logText.text = "Screen Capture dimulai. Izinkan overlay dan aktifkan AUTO di floating window."
+            refreshStatus()
+        } else {
+            logText.text = "Izin MediaProjection dibatalkan oleh pengguna."
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -88,7 +113,34 @@ class MainActivity : AppCompatActivity() {
             startActivity(intent)
         })
 
-        root.addView(createButton("3. Muat Ulang Status Izin & Stok") {
+        root.addView(createButton("3. Tampilkan Floating Window") {
+            if (!Settings.canDrawOverlays(this)) {
+                logText.text = "Izin overlay belum aktif. Tekan tombol 1 terlebih dahulu."
+            } else {
+                startService(Intent(this, FloatingWindowService::class.java))
+                logText.text = "Floating Window dijalankan."
+            }
+            refreshStatus()
+        })
+
+        root.addView(createButton("4. Sembunyikan Floating Window") {
+            stopService(Intent(this, FloatingWindowService::class.java))
+            logText.text = "Floating Window dihentikan."
+            refreshStatus()
+        })
+
+        root.addView(createButton("5. Mulai Screen Capture + OCR (MediaProjection)") {
+            val captureIntent = mediaProjectionManager.createScreenCaptureIntent()
+            projectionLauncher.launch(captureIntent)
+        })
+
+        root.addView(createButton("6. Hentikan Screen Capture") {
+            stopService(Intent(this, ScreenCaptureService::class.java))
+            logText.text = "Screen Capture dihentikan."
+            refreshStatus()
+        })
+
+        root.addView(createButton("7. Muat Ulang Status Izin & Stok") {
             refreshStatus()
         })
 
@@ -116,7 +168,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(logHeader)
 
         logText = TextView(this).apply {
-            text = "Sistem siap. Belum ada otomatisasi berjalan."
+            text = "Sistem siap."
             textSize = 13f
             setTextColor(Color.parseColor("#80CBC4"))
             setPadding(0, 0, 0, 24)
@@ -146,13 +198,18 @@ class MainActivity : AppCompatActivity() {
     private fun refreshStatus() {
         val overlayOk = Settings.canDrawOverlays(this)
         val accessibilityOk = isAccessibilityServiceEnabled()
+        val captureRunning = ScreenCaptureService.isRunning
+        val autoOn = FloatingWindowService.isAutoEnabled
 
         statusText.text = buildString {
             append("Izin Floating Window: ")
             append(if (overlayOk) "AKTIF ✅" else "BELUM ❌")
             append("\nIzin Accessibility: ")
             append(if (accessibilityOk) "AKTIF ✅" else "BELUM ❌")
-            append("\nScreen Capture / OCR: BELUM ❌ (menunggu service)")
+            append("\nScreen Capture/OCR: ")
+            append(if (captureRunning) "AKTIF ✅" else "BELUM ❌")
+            append("\nMode Auto Tap: ")
+            append(if (autoOn) "ON ✅" else "OFF ❌")
         }
 
         val allItems = stockManager.getAll()
@@ -169,8 +226,6 @@ class MainActivity : AppCompatActivity() {
             }
             append("\nTotal item: ${allItems.size} | Perlu restock: ${restockNeeded.size}")
         }
-
-        logText.text = "Status diperbarui. Overlay=$overlayOk, Accessibility=$accessibilityOk."
     }
 
     private fun isAccessibilityServiceEnabled(): Boolean {

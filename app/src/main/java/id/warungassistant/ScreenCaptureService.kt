@@ -5,13 +5,11 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
-import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.Matrix
 import android.graphics.PixelFormat
-import android.graphics.Rect
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.Image
@@ -34,7 +32,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlin.math.abs
 import kotlin.math.max
 
 class ScreenCaptureService : Service() {
@@ -50,19 +47,6 @@ class ScreenCaptureService : Service() {
             private set
     }
 
-    private data class OrderEntry(
-        val itemName: String,
-        val current: Int,
-        val needed: Int,
-        val raw: String
-    )
-
-    private data class LabelCandidate(
-        val text: String,
-        val norm: String,
-        val box: Rect
-    )
-
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     private var mediaProjection: MediaProjection? = null
@@ -74,20 +58,6 @@ class ScreenCaptureService : Service() {
     private var screenDensity = 320
 
     private val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
-
-    private val gameItems = listOf(
-        "Granita Cappucino", "Granita Cappuccino", "Granita Teh Tarik",
-        "Kopi sachet", "Molto", "Mie goreng", "Mie rebus", "Telur", "Beras",
-        "Wipol", "Makanan kucing", "Sunlight", "Rinso", "Sayuran", "Obat",
-        "Garam Segitiga Emas", "Galon", "LPG 3 kg", "Gula",
-        "Minyak 1L Segitiga Emas", "Ciki", "Permen", "Biskuit",
-        "Air mineral", "Roti", "Jamu", "Rengginang", "Minuman energi",
-        "Soda", "Susu kotak"
-    )
-
-    private val fractionRegex = Regex("""(\d+)\s*/\s*(\d+)""")
-    private val priceOnlyRegex = Regex("""^[\d.,\s↓↑]+$""")
-
     private var isProcessingFrame = false
     private var lastTapTime = 0L
 
@@ -129,8 +99,7 @@ class ScreenCaptureService : Service() {
                 "Warung Auto Assistant Capture",
                 NotificationManager.IMPORTANCE_LOW
             )
-            val manager = getSystemService(NotificationManager::class.java)
-            manager?.createNotificationChannel(channel)
+            getSystemService(NotificationManager::class.java)?.createNotificationChannel(channel)
         }
     }
 
@@ -138,9 +107,7 @@ class ScreenCaptureService : Service() {
         val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
         val pendingIntent = if (launchIntent != null) {
             PendingIntent.getActivity(
-                this,
-                0,
-                launchIntent,
+                this, 0, launchIntent,
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
             )
         } else null
@@ -155,8 +122,7 @@ class ScreenCaptureService : Service() {
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(
-                NOTIFICATION_ID,
-                notification,
+                NOTIFICATION_ID, notification,
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
             )
         } else {
@@ -186,21 +152,14 @@ class ScreenCaptureService : Service() {
         }, null)
 
         imageReader = ImageReader.newInstance(
-            screenWidth,
-            screenHeight,
-            PixelFormat.RGBA_8888,
-            2
+            screenWidth, screenHeight, PixelFormat.RGBA_8888, 2
         )
 
         virtualDisplay = mediaProjection?.createVirtualDisplay(
             "WarungCaptureDisplay",
-            screenWidth,
-            screenHeight,
-            screenDensity,
+            screenWidth, screenHeight, screenDensity,
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            imageReader?.surface,
-            null,
-            null
+            imageReader?.surface, null, null
         )
 
         broadcastStatus("Screen Capture Aktif ✅")
@@ -280,8 +239,7 @@ class ScreenCaptureService : Service() {
 
         val wm = getSystemService(WINDOW_SERVICE) as WindowManager
         @Suppress("DEPRECATION")
-        val rotation = wm.defaultDisplay.rotation
-        val degrees = when (rotation) {
+        val degrees = when (wm.defaultDisplay.rotation) {
             Surface.ROTATION_90 -> -90f
             Surface.ROTATION_270 -> 90f
             Surface.ROTATION_180 -> 180f
@@ -326,7 +284,7 @@ class ScreenCaptureService : Service() {
             return
         }
 
-        val parsedOrders = parseOrders(visionText, lines)
+        val parsedOrders = TapLabelMatcher.parseOrders(visionText, lines)
         if (parsedOrders.isEmpty()) {
             broadcastStatus("OCR ${lines.size} baris | 0 pesanan")
             return
@@ -355,14 +313,14 @@ class ScreenCaptureService : Service() {
 
         val stockItem = AutomationState.sharedStockManager.getAll().firstOrNull {
             it.name.equals(matchedItem, ignoreCase = true) ||
-                normalize(it.name) == normalize(matchedItem)
+                TapLabelMatcher.normalize(it.name) == TapLabelMatcher.normalize(matchedItem)
         }
         if (stockItem != null && stockItem.current <= 0 && AutomationState.stockManagementEnabled) {
             broadcastStatus("Stok $matchedItem habis ❌")
             return
         }
 
-        val box = findShelfItemBox(lines, matchedItem, imgW, imgH)
+        val box = TapLabelMatcher.findShelfItemBox(lines, matchedItem, imgW, imgH)
         if (box == null) {
             broadcastStatus("Barang $matchedItem belum terlihat/ambigu di rak 👀")
             return
@@ -370,9 +328,7 @@ class ScreenCaptureService : Service() {
 
         val scaleX = targetW.toFloat() / imgW.toFloat()
         val scaleY = targetH.toFloat() / imgH.toFloat()
-
         val centerX = (box.left + box.right) / 2f
-        // Kalibrasi utama: ikon berada ~6.2% tinggi gambar di atas teks nama
         val iconY = (box.top - (imgH * 0.062f)).coerceAtLeast(1f)
 
         val density = resources.displayMetrics.density
@@ -399,154 +355,24 @@ class ScreenCaptureService : Service() {
         }
     }
 
-    private fun parseOrders(visionText: Text, allLines: List<Text.Line>): List<OrderEntry> {
-        val orderBlock = visionText.textBlocks.firstOrNull {
-            it.text.contains("PESANAN", ignoreCase = true)
+    private fun broadcastStatus(msg: String) {
+        val intent = Intent(FloatingWindowService.ACTION_UPDATE_STATUS).apply {
+            setPackage(packageName)
+            putExtra(FloatingWindowService.EXTRA_STATUS, msg)
         }
-        val candidateLines = orderBlock?.lines ?: allLines
-
-        data class Frac(val current: Int, val needed: Int, val centerY: Float, val raw: String, val sameItem: String?)
-        data class NamePos(val name: String, val centerY: Float)
-
-        val fracs = mutableListOf<Frac>()
-        val names = mutableListOf<NamePos>()
-
-        for (line in candidateLines) {
-            val t = line.text.trim()
-            if (t.contains("WARUNG ASSISTANT", true) ||
-                t.startsWith("Status:", true) ||
-                t.startsWith("Pesanan:", true) ||
-                t.equals("PESANAN", true) ||
-                t.startsWith("AUTO:", true)
-            ) continue
-
-            val box = line.boundingBox
-            val cy = if (box != null) (box.top + box.bottom) / 2f else 0f
-
-            val fracMatch = fractionRegex.find(t)
-            val itemInLine = gameItems.firstOrNull { t.contains(it, ignoreCase = true) }
-
-            if (itemInLine != null && fracMatch == null) {
-                names.add(NamePos(itemInLine, cy))
-            }
-
-            if (fracMatch != null) {
-                val cur = fracMatch.groupValues[1].toIntOrNull() ?: continue
-                val need = fracMatch.groupValues[2].toIntOrNull() ?: continue
-                fracs.add(Frac(cur, need, cy, t, itemInLine))
-
-                if (itemInLine == null) {
-                    line.elements.forEach { el ->
-                        val elItem = gameItems.firstOrNull { el.text.contains(it, true) }
-                        if (elItem != null) {
-                            val eb = el.boundingBox
-                            val ecy = if (eb != null) (eb.top + eb.bottom) / 2f else cy
-                            names.add(NamePos(elItem, ecy))
-                        }
-                    }
-                }
-            }
-        }
-
-        val result = mutableListOf<OrderEntry>()
-        val usedNames = mutableSetOf<String>()
-
-        for (f in fracs) {
-            val itemName = f.sameItem ?: run {
-                val nearest = names
-                    .filter { !usedNames.contains(it.name) }
-                    .minByOrNull { abs(it.centerY - f.centerY) }
-                nearest?.name
-            } ?: continue
-
-            usedNames.add(itemName)
-            if (f.current < f.needed) {
-                result.add(OrderEntry(itemName, f.current, f.needed, "${itemName} ${f.current}/${f.needed}"))
-            }
-        }
-
-        return result
+        sendBroadcast(intent)
     }
 
-    private fun normalize(s: String): String {
-        return s.lowercase().replace(Regex("[^a-z0-9]"), "")
+    override fun onDestroy() {
+        super.onDestroy()
+        isRunning = false
+        serviceScope.cancel()
+        virtualDisplay?.release()
+        virtualDisplay = null
+        imageReader?.close()
+        imageReader = null
+        mediaProjection?.stop()
+        mediaProjection = null
+        broadcastStatus("Screen Capture Nonaktif ❌")
     }
-
-    private fun isIgnoredShelfLine(line: Text.Line, imgW: Int, imgH: Int): Boolean {
-        val text = line.text.trim()
-        if (text.length < 2) return true
-        if (text.contains("/")) return true
-        if (priceOnlyRegex.matches(text)) return true
-        if (text.contains("WARUNG ASSISTANT", true)) return true
-        if (text.startsWith("Status:", true)) return true
-        if (text.startsWith("Pesanan:", true)) return true
-        if (text.equals("PESANAN", true)) return true
-        if (text.startsWith("AUTO:", true)) return true
-        if (text.equals("Start", true) || text.equals("Stop", true) || text.equals("X", true)) return true
-
-        val box = line.boundingBox ?: return true
-        val cx = (box.left + box.right) / 2f
-        val cy = (box.top + box.bottom) / 2f
-        if (cx > imgW * 0.32f && cx < imgW * 0.70f && cy < imgH * 0.38f) return true
-        return false
-    }
-
-    private fun horizontalOverlap(a: Rect, b: Rect): Int {
-        return max(0, minOf(a.right, b.right) - maxOf(a.left, b.left))
-    }
-
-    private fun findShelfItemBox(
-        lines: List<Text.Line>,
-        itemName: String,
-        imgW: Int,
-        imgH: Int
-    ): Rect? {
-        val validLines = lines
-            .filter { !isIgnoredShelfLine(it, imgW, imgH) && it.boundingBox != null }
-            .sortedBy { it.boundingBox!!.top }
-
-        val candidates = mutableListOf<LabelCandidate>()
-
-        for (line in validLines) {
-            val box = line.boundingBox!!
-            val norm = normalize(line.text)
-            if (norm.length >= 3) {
-                candidates.add(LabelCandidate(line.text, norm, box))
-            }
-        }
-
-        // Gabungkan 2 baris berdekatan (misal "Granita" + "Cappucino")
-        for (i in validLines.indices) {
-            val b1 = validLines[i].boundingBox ?: continue
-            val n1 = normalize(validLines[i].text)
-            for (j in i + 1 until minOf(validLines.size, i + 3)) {
-                val b2 = validLines[j].boundingBox ?: continue
-                val n2 = normalize(validLines[j].text)
-                val overlap = horizontalOverlap(b1, b2)
-                val minWidth = minOf(b1.width(), b2.width()).coerceAtLeast(1)
-                val gap = b2.top - b1.bottom
-                val maxGap = (imgH * 0.035f).toInt() + 6
-                if (overlap >= minWidth * 0.4f && gap in -4..maxGap) {
-                    val union = Rect(b1)
-                    union.union(b2)
-                    val mergedNorm = n1 + n2
-                    if (mergedNorm.length >= 4) {
-                        candidates.add(
-                            LabelCandidate(
-                                validLines[i].text + " " + validLines[j].text,
-                                mergedNorm,
-                                union
-                            )
-                        )
-                    }
-                }
-            }
-        }
-
-        val targetNorm = normalize(itemName)
-        var bestScore: Int? = null
-        val bestCandidates = mutableListOf<LabelCandidate>()
-
-        for (c in candidates) {
-            val score = matchScore(c.norm, targetNorm) ?: continue
-     
+}

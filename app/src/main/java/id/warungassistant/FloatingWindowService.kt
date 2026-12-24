@@ -171,11 +171,14 @@ class FloatingWindowService : Service() {
     textSize = 11f
     isAllCaps = false
     setOnClickListener {
+    if (!ScreenCaptureService.isRunning) {
+        statusText.text = "Status: Screen Capture BELUM aktif! Tekan 5 di Dashboard dulu"
+    } else {
         isRunning = true
         sendBroadcast(Intent(ACTION_START_AUTO).setPackage(packageName))
         statusText.text = "Status: Memindai..."
     }
-        }
+    }
 
         val stopBtn = Button(this).apply {
             text = "Stop"
